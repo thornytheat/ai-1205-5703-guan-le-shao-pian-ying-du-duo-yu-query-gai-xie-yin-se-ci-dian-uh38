@@ -46,6 +46,10 @@ class ReedRewriteLedgerService:
         """List recent audit entries."""
         return self._archive.list_entries(limit=limit, kind=kind)
 
+    def get_entry(self, seq_id: int) -> dict[str, Any] | None:
+        """Fetch one hash-chained audit entry by sequence id."""
+        return self._archive.get_entry(seq_id)
+
     def verify_integrity(self) -> LedgerVerificationReport:
         """Verify cryptographic hash chain integrity across all stored records."""
         return self._archive.verify_chain()

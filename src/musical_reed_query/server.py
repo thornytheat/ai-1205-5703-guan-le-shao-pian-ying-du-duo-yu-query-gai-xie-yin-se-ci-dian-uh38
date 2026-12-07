@@ -22,6 +22,10 @@ ROUTE_INDEX: tuple[dict[str, str], ...] = (
     {"method": "POST", "path": "/api/v1/reeds/lot-check", "module": "discontinued_lot_gate", "description": "Half-open UTC discontinued lot block check"},
     {"method": "POST", "path": "/api/v1/reeds/score-timbre", "module": "timbre_logit_scorer", "description": "Calibrated timbre scoring and energy OOD gate"},
     {"method": "POST", "path": "/api/v1/reeds/query", "module": "pipeline", "description": "End-to-end reed query rewrite and block decision"},
+    {"method": "POST", "path": "/api/v1/reeds/batch", "module": "reed_batch_receipt", "description": "Resumable multilingual batch inquiry with durable receipt (submit/reconcile/resume)"},
+    {"method": "POST", "path": "/api/v1/reeds/batch/resume", "module": "reed_batch_receipt", "description": "Resume a batch receipt, filling only unfinished or invalidated rows"},
+    {"method": "GET", "path": "/api/v1/reeds/batch", "module": "reed_batch_receipt", "description": "Fetch a batch receipt by batch_id query parameter or /api/v1/reeds/batch/{batch_id}"},
+    {"method": "GET", "path": "/api/v1/reeds/batches", "module": "reed_batch_receipt", "description": "List persisted batch receipts"},
     {"method": "GET", "path": "/api/v1/reeds/dict/active", "module": "reed_dict_publisher", "description": "Inspect active dictionary edition & cache stats"},
     {"method": "POST", "path": "/api/v1/reeds/dict/deploy", "module": "reed_dict_publisher", "description": "Optimistic-lock dictionary deploy & cache invalidation"},
     {"method": "POST", "path": "/api/v1/reeds/dict/rollback", "module": "reed_dict_publisher", "description": "Atomic edition rollback & cache invalidation"},
@@ -108,6 +112,29 @@ def make_handler(pipeline: ReedQueryPipeline) -> type[BaseHTTPRequestHandler]:
                         },
                     )
                     return
+                if path == "/api/v1/reeds/batches":
+                    batches = pipeline.list_batch_receipts(limit=200)
+                    self._send_json(HTTPStatus.OK, {"total": len(batches), "batches": batches})
+                    return
+                if path in ("/api/v1/reeds/batch", "/api/v1/reeds/batch-query") or path.startswith(
+                    "/api/v1/reeds/batch/"
+                ):
+                    qs = parse_qs(parsed.query)
+                    batch_id = str(
+                        qs.get("batch_id", qs.get("batch_ref", [""]))[0] or ""
+                    )
+                    if path.startswith("/api/v1/reeds/batch/"):
+                        path_id = path[len("/api/v1/reeds/batch/"):].strip("/")
+                        if path_id and path_id != "resume":
+                            batch_id = path_id
+                    if not batch_id:
+                        raise ReedDomainError(
+                            "ERR_MISSING_FIELDS",
+                            "Batch receipt lookup requires batch_id (query parameter or path)",
+                            http_status=400,
+                        )
+                    self._send_json(HTTPStatus.OK, pipeline.get_batch_receipt(batch_id))
+                    return
                 self._send_json(HTTPStatus.NOT_FOUND, {"error_code": "ERR_NOT_FOUND", "path": path})
             except ReedDomainError as exc:
                 self._send_json(exc.http_status, exc.to_dict())
@@ -177,6 +204,58 @@ def make_handler(pipeline: ReedQueryPipeline) -> type[BaseHTTPRequestHandler]:
                         requested_lot=str(body.get("requested_lot", "")),
                         evaluated_at=body.get("evaluated_at"),
                     )
+                    self._send_json(HTTPStatus.OK, res)
+                    return
+
+                if path in (
+                    "/api/v1/reeds/batch",
+                    "/api/v1/reeds/batch/resume",
+                    "/api/v1/reeds/batch-query",
+                    "/api/v1/reeds/batch-query/resume",
+                ):
+                    rows = body.get("queries")
+                    if rows is None:
+                        rows = body.get("rows")
+                    if rows is None:
+                        rows = body.get("items")
+                    if rows is None:
+                        rows = body.get("inquiries")
+                    batch_id = body.get("batch_id") or body.get("batch_ref") or body.get("batch_key")
+                    is_resume = path.endswith("/resume") or bool(body.get("resume", False))
+                    batch_kwargs: dict[str, Any] = {
+                        "performance_at": body.get("performance_at") or body.get("deadline") or body.get("show_at"),
+                        "early_delivery_lead_minutes": body.get("early_delivery_lead_minutes")
+                        if body.get("early_delivery_lead_minutes") is not None
+                        else body.get("lead_minutes"),
+                        "max_rows": body.get("max_rows") if body.get("max_rows") is not None else body.get("limit"),
+                        "delivery_policy": body.get("delivery_policy"),
+                        "options": body.get("options"),
+                    }
+                    if is_resume:
+                        if not batch_id:
+                            raise ReedDomainError(
+                                "ERR_MISSING_FIELDS",
+                                "Batch resume requires batch_id",
+                                http_status=400,
+                            )
+                        res = pipeline.resume_batch(
+                            str(batch_id),
+                            rows if rows is not None else None,
+                            **batch_kwargs,
+                        )
+                    else:
+                        if rows is None:
+                            raise ReedDomainError(
+                                "ERR_MISSING_FIELDS",
+                                "Batch submission requires a 'queries'/'rows' list",
+                                http_status=400,
+                            )
+                        res = pipeline.run_batch(
+                            rows,
+                            batch_id=str(batch_id) if batch_id else None,
+                            resume=False,
+                            **batch_kwargs,
+                        )
                     self._send_json(HTTPStatus.OK, res)
                     return
 

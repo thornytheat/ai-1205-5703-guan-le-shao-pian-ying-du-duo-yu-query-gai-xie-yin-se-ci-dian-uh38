@@ -111,6 +111,32 @@ class SqliteAuditArchive:
         finally:
             conn.close()
 
+    def get_entry(self, seq_id: int) -> dict[str, Any] | None:
+        """Fetch a single audit entry by sequence id, or ``None`` when absent."""
+        conn = open_wal_connection(self._db_path)
+        try:
+            row = conn.execute(
+                """
+                SELECT seq_id, kind, edition_id, config_hash, created_at_utc, payload_json, prev_hash, entry_hash
+                FROM ledger_entries WHERE seq_id = ?
+                """,
+                (int(seq_id),),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "seq_id": int(row["seq_id"]),
+                "kind": str(row["kind"]),
+                "edition_id": str(row["edition_id"]),
+                "config_hash": str(row["config_hash"]),
+                "created_at_utc": str(row["created_at_utc"]),
+                "prev_hash": str(row["prev_hash"]),
+                "entry_hash": str(row["entry_hash"]),
+                "payload": json.loads(str(row["payload_json"])),
+            }
+        finally:
+            conn.close()
+
     def list_entries(self, limit: int = 50, kind: LedgerEntryKind | None = None) -> list[dict[str, Any]]:
         """Fetch recent ledger entries in reverse chronological sequence."""
         conn = open_wal_connection(self._db_path)

@@ -21,6 +21,7 @@
 | 音色对数几率校准与拒识 | 计算稳定 LogSumExp/Softmax、温度缩放 ECE 与能量 OOD 拒识 | `POST /api/v1/reeds/score-timbre` | `src/musical_reed_query/timbre_logit_scorer/acoustic_calibrator.py` `src/musical_reed_query/timbre_logit_scorer/contracts.py` `src/musical_reed_query/timbre_logit_scorer/service.py` | `tests/test_timbre_logit_scorer.py` |
 | 词典 WAL 发版与传播器 | 乐观锁提交/回滚词典版本并联动下游三模块缓存失效 | `POST /api/v1/reeds/dict/deploy` | `src/musical_reed_query/reed_dict_publisher/lexicon_wal.py` `src/musical_reed_query/reed_dict_publisher/contracts.py` `src/musical_reed_query/reed_dict_publisher/service.py` | `tests/test_reed_dict_publisher.py` |
 | 改写流水与完整性账本 | 写入 SHA-256 哈希链审计日志并支持防篡改校验与快照导出 | `GET /api/v1/reeds/ledger` | `src/musical_reed_query/reed_rewrite_ledger/audit_archive.py` `src/musical_reed_query/reed_rewrite_ledger/contracts.py` `src/musical_reed_query/reed_rewrite_ledger/service.py` | `tests/test_reed_rewrite_ledger.py` |
+| 可续跑批查回执 | 批量询单的持久化回执、断点只补未完成行、行输入指纹变更失效与演出临近的先交/整批裁决 | `POST /api/v1/reeds/batch`、`POST /api/v1/reeds/batch/resume`、`GET /api/v1/reeds/batch`；CLI `batch` | `src/musical_reed_query/reed_batch_receipt/contracts.py` `src/musical_reed_query/reed_batch_receipt/store.py` `src/musical_reed_query/reed_batch_receipt/service.py` | `tests/test_batch_receipt.py` |
 
 ## 3. 边界条件与可靠性设计
 

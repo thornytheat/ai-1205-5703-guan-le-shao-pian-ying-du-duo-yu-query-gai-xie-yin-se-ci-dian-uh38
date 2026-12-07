@@ -15,3 +15,7 @@ musical-reed-query = "musical_reed_query.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

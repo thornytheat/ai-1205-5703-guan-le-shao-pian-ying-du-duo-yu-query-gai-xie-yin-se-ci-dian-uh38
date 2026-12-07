@@ -15,6 +15,7 @@
 | `音色对数几率校准与拒识` | 计算稳定 LogSumExp/Softmax、温度缩放 ECE 与能量 OOD 拒识 | `src/musical_reed_query/timbre_logit_scorer/acoustic_calibrator.py` `src/musical_reed_query/timbre_logit_scorer/contracts.py` `src/musical_reed_query/timbre_logit_scorer/service.py` | `tests/test_timbre_logit_scorer.py` |
 | `词典 WAL 发版与传播器` | 乐观锁提交/回滚词典版本并联动下游三模块缓存失效 | `src/musical_reed_query/reed_dict_publisher/lexicon_wal.py` `src/musical_reed_query/reed_dict_publisher/contracts.py` `src/musical_reed_query/reed_dict_publisher/service.py` | `tests/test_reed_dict_publisher.py` |
 | `改写流水与完整性账本` | 写入 SHA-256 哈希链审计日志并支持防篡改校验与快照导出 | `src/musical_reed_query/reed_rewrite_ledger/audit_archive.py` `src/musical_reed_query/reed_rewrite_ledger/contracts.py` `src/musical_reed_query/reed_rewrite_ledger/service.py` | `tests/test_reed_rewrite_ledger.py` |
+| `可续跑批查回执` | 批次/逐行 SQLite WAL 回执、内容指纹变更失效、断点只补未完成行、审计防重与演出临近的先交/整批裁决 | `src/musical_reed_query/reed_batch_receipt/contracts.py` `src/musical_reed_query/reed_batch_receipt/store.py` `src/musical_reed_query/reed_batch_receipt/service.py`（入口：`pipeline.ReedQueryPipeline.run_batch/resume_batch/get_batch_receipt`、CLI `batch`、HTTP `/api/v1/reeds/batch`） | `tests/test_batch_receipt.py` |
 
 ## 关键工程约束与不变量
 
@@ -28,3 +29,4 @@
 | INV-06 | 法德中英混排含全角数字、Unicode 分数 `3½`、组合音标与 Emoji：逐字符簇建立对齐表映射至原始字符切片及 UTF-8 字节区间 | `src/musical_reed_query/reed_strength_lexer/strength_tokenizer.py:111` | `tests/test_reed_strength_lexer.py::TestReedStrengthLexer::test_anti_naive_nfkc_combining_marks_and_fullwidth` |
 | INV-07 | 束搜索偏向极短路径、出现重复节点循环或把软号改写成硬号：Wu 长度归一化 + `no_repeat_ngram` 阻断 + 乐器/切口/刚度漂移转移掩码 | `src/musical_reed_query/mouthpiece_syngraph/compat_graph.py:134` | `tests/test_mouthpiece_syngraph.py::TestMouthpieceSyngraph::test_beam_blocks_soft_to_hard_and_cut_mismatch` |
 | INV-08 | 发布新词典或回滚后下游仍命中旧配置下的缓存结果：缓存键绑定 `(edition_id, config_hash)`，发版/回滚触发三模块 `invalidate_edition` | `src/musical_reed_query/reed_dict_publisher/service.py:176` | `tests/test_pipeline_e2e.py::TestPipelineEndToEnd::test_cross_module_config_propagation_invariant` |
+| INV-09 | 批量询单中断续跑出现重复回执/重复审计，或改了硬度/风口/音色后旧结论仍被计为完成：当前回执按 `(batch_id,row_id)` upsert，同指纹 `COMPLETED` 行跳过执行与账本写入；指纹变更行重置 `PENDING`、旧尝试标记 `SUPERSEDED` 后仅重跑该行；汇总由逐行状态聚合，未完成行 `passed=false`，提前交付只发就绪行 | `src/musical_reed_query/reed_batch_receipt/service.py` | `tests/test_batch_receipt.py::PipelineBatchReceiptE2ETests::test_interruption_resume_only_fills_unfinished_and_audit_never_duplicates`、`test_edited_strength_tip_timbre_forces_new_conclusion`、`test_early_delivery_near_showtime_releases_only_ready_rows` |

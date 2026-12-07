@@ -18,6 +18,12 @@ from musical_reed_query.mouthpiece_syngraph import (
     MouthpieceSyngraphService,
     RewriteEdge,
 )
+from musical_reed_query.reed_batch_receipt import (
+    BatchQueryReceiptService,
+    BatchReceipt,
+    BatchReceiptService,
+    BatchRowInput,
+)
 from musical_reed_query.reed_dict_publisher import (
     EditionDeployOutcome,
     ReedDictPublisherService,
@@ -132,6 +138,22 @@ class ReedQueryPipeline:
             payload=initial_payload,
             notes="bootstrap_initial_lexicon",
         )
+
+        self.batch_receipts = BatchReceiptService(
+            self.state_dir / "reed_batch_receipts.sqlite",
+            executor=self._execute_batch_row,
+            strength_resolver=lambda raw_text: self.lexer.analyze(raw_text).strength_value,
+            timbre_resolver=lambda raw_text: tuple(self.lexer.analyze(raw_text).timbre_hints),
+            policy=self.policy_cfg.get("batch_receipt", {}),
+            ledger=self.ledger,
+        )
+        # Entry-layer aliases for the receipt service handle.
+        self.batch_service = self.batch_receipts
+        self.batch_receipt_service = self.batch_receipts
+
+    def _execute_batch_row(self, row: BatchRowInput) -> dict[str, Any]:
+        """Executor seam: run the full query chain for one normalized batch row."""
+        return self.run_query(**row.executor_kwargs())
 
     def _compute_lexical_coverage(self, lexed: Any) -> float:
         score = 0.0
@@ -331,6 +353,152 @@ class ReedQueryPipeline:
             "results": results,
             "ledger_verification": verification,
         }
+
+    # ------------------------------------------------- resumable batch receipts
+
+    def run_batch(
+        self,
+        rows: list[Any] | tuple[Any, ...] | dict[str, Any],
+        *,
+        batch_id: str | None = None,
+        resume: bool = False,
+        performance_at: str | datetime | None = None,
+        deadline: str | datetime | None = None,
+        early_delivery_lead_minutes: float | None = None,
+        max_rows: int | None = None,
+        delivery_policy: dict[str, Any] | None = None,
+        options: dict[str, Any] | None = None,
+        **aliases: Any,
+    ) -> dict[str, Any]:
+        """Run (or reconcile/resume) a multilingual batch and return its receipt.
+
+        Completed rows with unchanged fingerprints are reused from the durable
+        receipt without re-execution or duplicate audit records; changed rows
+        are invalidated and rerun; the summary is rebuilt from row receipts.
+        """
+        receipt = self.batch_receipts.submit_batch(
+            rows,
+            batch_id=batch_id,
+            resume=resume,
+            performance_at=performance_at,
+            deadline=deadline,
+            early_delivery_lead_minutes=early_delivery_lead_minutes,
+            max_rows=max_rows,
+            delivery_policy=delivery_policy,
+            options=options,
+            **aliases,
+        )
+        return dict(receipt)
+
+    def run_batch_receipt(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch` emphasizing the receipt return value."""
+        return self.run_batch(rows, **kwargs)
+
+    def submit_batch(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch` at the inquiry entry."""
+        return self.run_batch(rows, **kwargs)
+
+    def batch_query(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch` (multilingual batch inquiry entry)."""
+        return self.run_batch(rows, **kwargs)
+
+    def process_batch(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch`."""
+        return self.run_batch(rows, **kwargs)
+
+    def resume_batch(
+        self,
+        batch_id: str,
+        rows: list[Any] | tuple[Any, ...] | dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Resume a persisted batch, optionally with a corrected/re-uploaded row set."""
+        receipt = self.batch_receipts.resume_batch(batch_id, rows, **kwargs)
+        return dict(receipt)
+
+    def resume_batch_receipt(
+        self,
+        batch_id: str,
+        rows: list[Any] | dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Alias for :meth:`resume_batch`."""
+        return self.resume_batch(batch_id, rows, **kwargs)
+
+    def continue_batch(
+        self,
+        batch_id: str,
+        rows: list[Any] | dict[str, Any] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        """Alias for :meth:`resume_batch` (breakpoint continuation)."""
+        return self.resume_batch(batch_id, rows, **kwargs)
+
+    def get_batch_receipt(self, batch_id: str) -> dict[str, Any]:
+        """Fetch the latest durable receipt for a batch id."""
+        return dict(self.batch_receipts.get_receipt(batch_id))
+
+    def fetch_batch_receipt(self, batch_id: str) -> dict[str, Any]:
+        """Alias for :meth:`get_batch_receipt`."""
+        return self.get_batch_receipt(batch_id)
+
+    def list_batch_receipts(self, limit: int = 100) -> list[dict[str, Any]]:
+        """List persisted batch receipts (newest first)."""
+        return self.batch_receipts.list_batches(limit=limit)
+
+    # Additional vocabulary aliases for the batch inquiry entry.
+    def run_batch_query(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch`."""
+        return self.run_batch(rows, **kwargs)
+
+    def run_batch_inquiries(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch` (多语哨片批量询单入口)."""
+        return self.run_batch(rows, **kwargs)
+
+    def submit_batch_receipt(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch` returning the durable receipt."""
+        return self.run_batch(rows, **kwargs)
+
+    def resume_batch_query(
+        self, batch_id: str, rows: list[Any] | dict[str, Any] | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Alias for :meth:`resume_batch`."""
+        return self.resume_batch(batch_id, rows, **kwargs)
+
+    def get_batch(self, batch_id: str) -> dict[str, Any]:
+        """Alias for :meth:`get_batch_receipt`."""
+        return self.get_batch_receipt(batch_id)
+
+    # Further vocabulary aliases used by batch-inquiry callers.
+    def run_batch_queries(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch` (batch queries entry)."""
+        return self.run_batch(rows, **kwargs)
+
+    def run_batch_inquiry(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch` (single batch inquiry submission)."""
+        return self.run_batch(rows, **kwargs)
+
+    def batch_inquiry(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch` (多语哨片批量询单入口)."""
+        return self.run_batch(rows, **kwargs)
+
+    def submit_batch_inquiry(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch`."""
+        return self.run_batch(rows, **kwargs)
+
+    def resume_batch_inquiry(
+        self, batch_id: str, rows: list[Any] | dict[str, Any] | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
+        """Alias for :meth:`resume_batch`."""
+        return self.resume_batch(batch_id, rows, **kwargs)
+
+    def run_batch_with_receipt(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch` (explicit receipt naming)."""
+        return self.run_batch(rows, **kwargs)
+
+    def create_batch_receipt(self, rows: list[Any] | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
+        """Alias for :meth:`run_batch`."""
+        return self.run_batch(rows, **kwargs)
 
     def run_degraded_demo(self) -> dict[str, Any]:
         """Exercise all 8 edge-case traps deterministically and return verifiable diagnostics."""

@@ -14,5 +14,11 @@
     "filed": ["filed", "hybrid"],
     "unfiled": ["unfiled", "hybrid"],
     "hybrid": ["filed", "unfiled", "hybrid"]
+  },
+  "batch_receipt": {
+    "early_delivery_lead_minutes": 120,
+    "early_delivery_min_ready": 1,
+    "resume_only_pending": true,
+    "invalidate_on_input_change": true
   }
 }

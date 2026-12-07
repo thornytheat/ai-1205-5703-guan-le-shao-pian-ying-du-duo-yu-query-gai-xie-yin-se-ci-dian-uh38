@@ -11,6 +11,7 @@
 | `timbre_logit_scorer` | `(target_timbre, target_stiffness, candidates, lexical_coverage)` | `TimbreScoreResult`（`calibrated_prob`、`free_energy`、`is_ood`、`ood_reason`） | 空候选返回 `EMPTY_CANDIDATES`，自由能或距离越界返回 `OOD_REJECTED` |
 | `reed_dict_publisher` | `(edition_id, payload, expected_version)` 或 `rollback_edition(expected_version)` | `EditionDeployOutcome`（含 `invalidated_caches` 计数） | 版本号不匹配抛出 `ERR_STALE_VERSION_CONFLICT`（HTTP 409），含环词典抛出 `ERR_SYNONYM_CYCLE`（HTTP 422） |
 | `reed_rewrite_ledger` | `RewriteLedgerRecord` / `EditionTransitionEvent` | `LedgerVerificationReport` 与审计序列 | 每条记录绑定 `prev_hash` 与 `entry_hash`（SHA-256），支持全链篡改检测与原子 JSON 快照导出 |
+| `reed_batch_receipt` | 批次行集合（`raw_text` + `mouthpiece_tip_mm` + `mouthpiece_facing` + `target_timbre` + `requested_lot` + `evaluated_at`）与可选 `batch_id` / `performance_at` / `early_delivery_lead_minutes` / `max_rows` | `BatchReceipt`（`status`、`delivery` 裁决、`summary` 计数、逐行 `BatchRowReceipt` 含 `content_fingerprint` / `change_reasons` / `result` / `ledger_seq_id`） | 行指纹 `sha256(canonical(结论输入))`；同 `(batch_id,row_id)` 当前回执唯一；指纹变更即 `PENDING` 重跑并把旧尝试置 `SUPERSEDED`；未知批次 `ERR_BATCH_RECEIPT_NOT_FOUND`（HTTP 404），空批次 `ERR_BATCH_EMPTY`（HTTP 400） |
 
 ## 2. 核心数学公式与数值容限
 
@@ -39,3 +40,25 @@
 | `BLOCKED_RECALL` / `DISCONTINUED_NO_REWRITE` | 批号处于 UTC 半开召回/停产窗口 | 生成停产旧批次阻断单并剔除不合规候选 |
 | `OVERLAP_CONFLICT` | 同批号同 SKU 存在重叠有效时间窗 | 保留高优先级规则并在诊断信息中显式标记冲突 |
 | `OOD_REJECTED` | 自由能超阈或非木管乐器查询 | 阻断高置信误放行，返回空推荐列表与拒识理由 |
+
+## 4. 可续跑批查回执语义（`reed_batch_receipt`）
+
+### 4.1 行内容指纹与失效
+
+- 每行的结论输入规范化为 `{raw_text, mouthpiece_tip_mm, mouthpiece_facing, target_timbre, requested_lot, evaluated_at}`，经 `canonical_json_hash` 得到 `content_fingerprint`；其中硬度以词法器解析的 `strength_value` 形成 `strength_signature`，风口以归一化毫米值形成 `tip_signature`，音色偏好以小写去空白串形成 `timbre_signature`。
+- 重传对账时，同一 `(batch_id, row_id)`：
+  - 指纹相同且行状态为 `COMPLETED`：直接复用持久化回执与 `ledger_seq_id`，**不调用查询链、不追加审计记录**；
+  - 指纹不同（硬度 / 风口 / 音色偏好或其他结论输入变更）：旧当前行结论立即失效（清空 `result`、回到 `PENDING`、`attempt+1`、记录 `change_reasons ∈ {strength, tip_opening, timbre_preference, other_input}`），旧尝试在 `batch_row_attempts` 中标记 `superseded_at_utc`，随后仅重跑该行并追加一条新的哈希链审计记录；
+  - `PENDING / PROCESSING / FAILED` 行视为未完成，续跑时补齐；单行执行异常落为 `FAILED`（带 `error_code/message`）且不中断同批其他行，再次续跑自动重试。
+- 当前回执表以 `PRIMARY KEY (batch_id, row_id)` upsert，保证重复续跑不产生重复行回执；审计账本只增不改，旧结论的审计记录保留在哈希链中。
+
+### 4.2 交付裁决与汇总一致性
+
+- 裁决输入：当前逐行状态、`now(UTC)`、`performance_at`（演出开始，支持 `Z`/偏移）、`early_delivery_lead_minutes`（策略默认 120）、`early_delivery_min_ready`（默认 1）。
+- 规则（按序）：
+  1. 全部行 `COMPLETED`（当前指纹）→ `DELIVER_FULL / DELIVER_FULL_BATCH`，整批交付；
+  2. 存在未完成行且 `minutes_to_performance ≤ lead`（演出进入提前窗口；已过期时分钟数为负，同样立即放行就绪行）且可交付就绪行数 ≥ 最小值 → `EARLY_PARTIAL / RELEASE_READY_ROWS_EARLY`，只发布 `COMPLETED && deliverable` 的行；
+  3. 在提前窗口但无满足最小数的就绪行 → `WAIT_FULL_BATCH / EARLY_WINDOW_BUT_NO_READY_ROWS`；
+  4. 无演出时间或距演出仍超出提前窗口 → `WAIT_FULL_BATCH / WAIT_FOR_FULL_BATCH`，批次保持可续跑。
+- 汇总计数严格由当前行回执聚合：`completed + waiting(PENDING/PROCESSING/STALE) + failed == total`；`passed_count ≤ completed_count`，任何 `PENDING/PROCESSING/FAILED/STALE` 行 `passed=false`。提前交付响应中的 `delivered_rows` 仅含就绪行 id，未完成项只进入 `pending_row_ids`。
+- 不变量：相同批次输入（同 `batch_id` 与同指纹行集）补齐后，回执中每行 `result` 与 `pipeline.run_query` 同参（`record_ledger=False`）的业务结论逐字段一致，且 `summary` 各计数等于对应行状态的计数；重复续跑后审计 `QUERY_REWRITE` 条数等于“实际执行过的行版本数”（未变更行每版本恰好一条）。
